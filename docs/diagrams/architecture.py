@@ -1,6 +1,6 @@
 """Generates docs/images/architecture.png (the README's architecture picture).
 
-Box titles for AWS, Google Cloud and FastMCP are logos from docs/diagrams/logos/ (see the README there).
+Box titles for AWS, GCP and FastMCP are logos from docs/diagrams/logos/ (see the README there).
 
 Not needed to run the server; only to regenerate the picture after changing it:
 
@@ -72,7 +72,7 @@ with Diagram(
     node_attr=NODE,
     edge_attr=LINK,
 ):
-    client = Client("MCP client\nClaude Code · Codex\nCursor · GitHub Copilot\netc.")
+    client = Client("MCP client\nClaude Code · Codex\nGitHub Copilot\netc.")
     config = Storage(".env  →  config.py\nvalidated environments")
 
     with Cluster("server.py  ·  FastMCP over stdio", graph_attr={"bgcolor": "#E6F4EA", "pencolor": "#2E7D32", "margin": "24", "labeljust": "l", "label": logo("fastmcp.png", 83, 60)}):

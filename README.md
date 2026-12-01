@@ -1,26 +1,49 @@
 # Multi-Cloud MCP Server
 
-A local [Model Context Protocol](https://modelcontextprotocol.io) server that gives an MCP client (such as **Claude Code**, **Codex**, **GitHub Copilot**, etc.) tools to inspect and query your own **Google Cloud Platform** (**GCP**) and **Amazon Web Services** (**AWS**)  infrastructure: data warehouses, CI build systems, container/serverless runtimes, and their logs. You point it at your own project(s) and account(s) through a short interactive setup wizard.
-
-Built with: **Python**, the **Model Context Protocol** (**FastMCP**, stdio), **boto3** and the **Google Cloud client libraries**, covering **Google BigQuery**, **Google Cloud Run**, **Google Cloud Build**, **Google Cloud Logging**, **Amazon Athena**, **Amazon Elastic Container Service** (**Amazon ECS**), **AWS Lambda**, **AWS CodeBuild**, **Amazon Simple Storage Service** (**Amazon S3**) and **Amazon CloudWatch Logs**; tested with **pytest** and **moto**, and checked on every push by **GitHub Actions**.
-
 [![Tests](https://github.com/anandapurva55/multi-cloud-mcp-server/actions/workflows/tests.yml/badge.svg)](https://github.com/anandapurva55/multi-cloud-mcp-server/actions/workflows/tests.yml)
 ![Python](docs/images/badges/python.svg)
 ![MCP](docs/images/badges/mcp.svg)
 ![GCP](docs/images/badges/gcp.svg)
 ![AWS](docs/images/badges/aws.svg)
 ![Read-only](docs/images/badges/read-only.svg)
-![Tests](docs/images/badges/pytest.svg)
 [![License: MIT](docs/images/badges/license.svg)](LICENSE)
+
+## Executive summary
+
+Most companies run their software on a cloud provider, and many use two: **Google Cloud Platform** (**GCP**) and **Amazon Web Services** (**AWS**). When something goes wrong, an engineer has to check several places in each: the data warehouse to see whether the numbers are right, the build system to see what was deployed, and the running service and its logs to find the error. Each of these has its own web console, so tracking down one problem means a lot of clicking and copying.
+
+AI coding assistants could do this legwork, but only if they can reach those systems safely. An assistant that can run any database command, act with an administrator's permissions or pull back unlimited data is a risk. The risk is higher because the logs and data it reads can contain instructions planted by someone else.
+
+This project is a small server that runs on your own machine and connects an AI assistant to your cloud accounts. It speaks the **Model Context Protocol** (**MCP**), the open standard that AI assistants such as **Claude Code**, **Codex**, **GitHub Copilot**, etc. use to call outside tools; an assistant that does this is called an **MCP client**. Once connected, the assistant can query data, check builds and read logs in GCP and AWS through one set of read-only tools, in every project or account you set up with a short wizard.
+
+**Results**
+
+- **Coverage:** **38 tools** across **10 services**, 4 on GCP and 6 on AWS (listed in [Tech stack](#tech-stack)).
+- **Read-only:** commands that would write data, change tables or export data are refused before they run. The check that enforces this passes **136 adversarial tests**, cases written to sneak a write past it, including tricks that behave differently in the two clouds' SQL engines, Google BigQuery and Amazon Athena.
+- **Cost control:** BigQuery charges by the amount of data a query reads. A query that would read more than a per-environment limit (**10 GB** by default) is refused before it runs, using BigQuery's own free estimate.
+- **Correct on real data:** on a real log group in Amazon CloudWatch Logs holding **586 events**, the first version answered "No logs found". The fixed version returns the newest events.
+- **Verified live:** run as a real MCP server against a real GCP project and AWS account. Real queries ran, write attempts were rejected, and failures reached the assistant as proper errors.
+- **Tests:** **457 automated tests**, run on every push.
+
+Key design decisions:
+
+- **Read-only is enforced twice, by the server and by the cloud permissions you give it.** The server's checks are a second line of defence; read-only credentials (see [Least-privilege permissions](#least-privilege-permissions)) are the real boundary.
+- **BigQuery has the final say on what a query does,** because a check on the query's text can be fooled. Every query is first dry-run (checked by BigQuery without running it), and BigQuery must classify it as a read (`SELECT`).
+- **Failures are reported as errors, not as text,** so the assistant can tell an expired login from real data.
+- **Logs are searched in a time window and read to the end,** because CloudWatch returns the oldest events first and can return empty pages.
+- **Partial results always say so,** so the assistant never mistakes part of a list for the whole of it.
+- **Configuration is checked at startup and read from next to the code,** because assistants start the server from any folder, and a typo used to fall back silently to a different set of credentials.
+
+**Where to go next:** [Quickstart](#quickstart) to run it in a few minutes, or [How it works](#how-it-works) to see the architecture.
 
 ## Table of contents
 
 - [Quickstart](#quickstart)
 - [How it works](#how-it-works)
-- [File by file](#file-by-file)
+- [Tech stack](#tech-stack)
+- [Repository structure](#repository-structure)
 - [Configuring environments](#configuring-environments)
-- [GCP auth modes](#gcp-auth-modes)
-- [AWS auth modes](#aws-auth-modes)
+- [Auth modes](#auth-modes)
 - [Tool catalog with examples](#tool-catalog-with-examples)
 - [Safety and cost controls](#safety-and-cost-controls)
 - [Least-privilege permissions](#least-privilege-permissions)
@@ -43,111 +66,36 @@ python3 server.py          # runs the MCP server over stdio
 
 Point your MCP client at `server.py` as the command to run (with the same `.venv` interpreter). For example, in Codex's `config.toml` or the `mcp.json` that GitHub Copilot reads, the command is the absolute path to `.venv/bin/python3` and the argument is the absolute path to `server.py`.
 
-**Where the configuration is read from.** The server reads the `.env` that sits next to `server.py`, *not* the `.env` of whatever directory the client happens to launch it from (MCP clients such as Codex and Cursor usually don't start servers in the repo directory). To use a different file, set `MULTICLOUD_MCP_ENV_FILE=/absolute/path/to/file.env`. Real environment variables take precedence over the file, so an `"env": {...}` block in your MCP client config can override individual settings. If the configuration is invalid (a typo'd `AUTH_MODE`, a missing project ID, two environment names that collide), the server exits at startup with a message saying what to fix instead of running half-configured.
+**Where the configuration is read from.** The server reads the `.env` that sits next to `server.py`, not the one in whatever folder the client launches it from. To use a different file, set `MULTICLOUD_MCP_ENV_FILE=/absolute/path/to/file.env`. Real environment variables take precedence over the file, so an `"env": {...}` block in your MCP client config can override individual settings.
 
 ## How it works
 
-**The big picture.** An AI client talks to `server.py` over stdio. The server reads your configured environments from `.env`, and only registers tools for the providers you actually set up. Each tool goes through the same wrapper and safety helpers before it reaches a cloud API.
+**The big picture.** An MCP client talks to `server.py`. The server only registers tools for the providers you have configured.
 
 ![Architecture: an MCP client talks to server.py over stdio; its wrapper and safety helpers sit in front of the GCP services (BigQuery, Cloud Build, Cloud Run, Cloud Logging) and the AWS services (Athena, Glue Data Catalog, S3, CloudWatch Logs, ECS/Fargate, Lambda, CodeBuild, STS)](docs/images/architecture.png)
 
-*The picture is generated by [`docs/diagrams/architecture.py`](docs/diagrams/architecture.py) (needs `pip install diagrams` and Graphviz); edit the script and re-run it to change the diagram.*
+**What happens on one tool call.**
 
-**What happens on one tool call.** The call is handed to a worker thread so a slow cloud request never freezes the server. Checks run before anything is sent to the cloud, and every failure comes back to the client as a real error (`isError = true`), not as text that looks like data.
+![One tool call: the MCP client calls a tool on server.py, which hands it to a worker thread; safety checks run first. Rejected calls return isError = true; allowed calls go to the GCP or AWS API, and the rows come back as JSON with a note if they were cut off](docs/images/tool-call.svg)
 
-```mermaid
-%%{init: {'theme': 'neutral', 'sequence': {'mirrorActors': false, 'messageMargin': 28}}}%%
-sequenceDiagram
-    autonumber
-    actor M as AI model / client
-    participant S as server.py
-    participant W as Worker thread
-    participant K as Safety checks
-    participant C as Cloud API
 
-    M->>S: call tool, e.g. bq_query(sql, env="prod")
-    S->>W: run off the event loop
-    W->>K: resolve env, then SQL guard, time window, identifiers
-    alt rejected
-        K-->>M: isError = true with a clear reason
-    else allowed
-        W->>C: dry run, then query / list (paginated)
-        C-->>W: rows or items
-        W-->>M: JSON, plus a note if results were cut off
-    end
-    Note over M,C: A slow call never blocks other requests. Any failure reaches the client as isError = true
-```
+## Tech stack
 
-**How a query is kept read-only and cheap.** `bq_query` and `athena_query` pass every statement through these checks. The checks are defence in depth; the real protection is a read-only role (see [Least-privilege permissions](#least-privilege-permissions)).
+| Area | Technology |
+| --- | --- |
+| Language | **Python** |
+| Protocol | **Model Context Protocol** (**MCP**) through **FastMCP**, over stdio |
+| GCP services | **Google BigQuery**, **Google Cloud Build**, **Google Cloud Run**, **Google Cloud Logging** |
+| AWS services | **Amazon Athena**, **Amazon Elastic Container Service** (**Amazon ECS**), **AWS Lambda**, **AWS CodeBuild**, **Amazon Simple Storage Service** (**Amazon S3**), **Amazon CloudWatch Logs** |
+| Cloud SDKs | **Google Cloud client libraries** (`google-cloud-bigquery`, `google-cloud-run`, `google-cloud-logging`, `google-cloud-storage`, `google-auth`) and **boto3** |
+| Configuration | **python-dotenv** |
+| Testing | **pytest** and **moto** |
+| CI | **GitHub Actions** |
+| Diagrams | **diagrams** with **Graphviz**, and SVG drawn in Python |
 
-```mermaid
-%%{init: {'theme': 'neutral', 'flowchart': {'curve': 'basis', 'nodeSpacing': 26, 'rankSpacing': 34}}}%%
-flowchart LR
-    sql["SQL from<br/>the model"] --> c1["<b>1</b> · One statement<br/>only"]
-    c1 --> c2["<b>2</b> · Read-only keywords<br/>no write, DDL or export"]
+## Repository structure
 
-    c2 --> bq3["<b>3</b> · BigQuery dry run<br/>must be a SELECT"]
-    bq3 --> bq4["<b>4</b> · Bytes to scan<br/>within the cap"]
-    bq4 --> bqrun["Run with byte cap<br/>60 s timeout, then cancel"]
-
-    c2 --> athrun["Athena: run in your workgroup<br/>scan cutoff set there<br/>60 s timeout, then stop"]
-
-    bqrun --> out["Rows back: long cells clipped,<br/>note if more rows exist"]
-    athrun --> out
-
-    c1 -.->|fails| rej
-    c2 -.->|fails| rej
-    bq3 -.->|fails| rej
-    bq4 -.->|fails| rej
-    rej(["Rejected before any cloud call<br/>isError = true"])
-
-    classDef ok fill:#E6F4EA,stroke:#2E7D32,color:#111827
-    classDef bad fill:#FDECEA,stroke:#C62828,color:#111827
-    classDef chk fill:#F3F4F6,stroke:#6B7280,color:#111827
-    class bqrun,athrun,out ok
-    class rej bad
-    class sql,c1,c2,bq3,bq4 chk
-```
-
-Every tool function takes an optional `env=` argument naming which configured environment to act against (for example `env="prod"`). If you omit it, the tool falls back to whichever environment the wizard set as the default for that provider. Call the always-available `list_environments` tool to see what is currently configured and which environment is the default for each provider.
-
-## File by file
-
-- **`server.py`**: the entry point. At import time it reads `config.CONFIG` and registers only the tool modules for providers that actually have a configured environment (a GCP-only setup never exposes AWS tools, and vice versa). It also defines one provider-agnostic tool, `list_environments`, directly. If neither provider is configured it prints a message to stderr and exits with status 1, rather than hanging waiting for input, because the stdio transport is reserved for MCP protocol traffic once an MCP client has launched it.
-
-- **`config.py`**: the configuration model. Defines `GCPEnvironment` and `AWSEnvironment` dataclasses, an `AppConfig` registry keyed by environment name, `load_config(path)` to parse a `.env` file into an `AppConfig`, `render_env_file(cfg)` and `save_config(cfg, path)` to write one back out, and a `slug(name)` helper that turns an arbitrary environment name into the uppercase, underscore-separated form used in `.env` key names (so `"client-a-prod"` becomes the key prefix `CLIENT_A_PROD`). `AppConfig.resolve_gcp(env)` / `resolve_aws(env)` are what every tool calls to turn an `env=` argument (or `None`) into a concrete environment object, raising a `ValueError` that lists what is actually configured if the name does not exist.
-
-- **`setup_wizard.py`**: the interactive onboarding flow. Run it any time, it loads whatever `.env` already exists, lets you add, remove, or change the default environment for either provider through a numbered menu, verifies each new environment's credentials as you add it (a live BigQuery/STS call, non-fatal for GCP, prompts to save-anyway for AWS on failure), and regenerates the keys it manages on save while preserving any other lines you added to `.env` by hand. It refuses environment names that would collide once converted to `.env` key prefixes (`client-a` vs `client_a`).
-
-- **`live_check.py`**: a standalone smoke test you can run any time against your real `.env` to confirm a configured environment's credentials still work, without needing the full pytest suite or any specific cloud resources to exist. See [Testing](#testing) below.
-
-- **`providers/errors.py`** and **`providers/tools.py`**: `cloud_tool(mcp)` is the decorator every tool uses. It (1) runs the blocking cloud SDK call in a worker thread so one slow query can't freeze the stdio server, (2) turns any exception (an unknown environment, an expired credential, an API failure) into an MCP `isError=true` result carrying a readable message, so clients and models can tell a failure from real data, and (3) marks the tool `readOnlyHint=true` / `destructiveHint=false`.
-
-- **`providers/sql_guard.py`**, **`providers/output.py`**, **`providers/aws/paging.py`**, **`providers/timewindow.py`**, **`providers/gcp/filters.py`**: small shared helpers. The SQL guard that keeps the query tools read-only; output shaping (long cells are clipped, and any result that was cut off ends with an explicit note so a model can't mistake a partial list for the whole); boto3 pagination with a cap; `since_minutes`/`until_minutes` validation; and safe quoting of values placed into Cloud Logging / Cloud Build filter strings.
-
-- **`providers/gcp/auth.py`**: resolves GCP credentials for a `GCPEnvironment`, either via Application Default Credentials (`google.auth.default()`) or a service-account JSON key file, and exposes `get_access_token()` for the one tool module that talks to a GCP REST API directly instead of through a client library.
-
-- **`providers/gcp/bigquery_tools.py`**: `bq_list_datasets`, `bq_list_tables`, `bq_describe_table`, `bq_query`, `bq_preview_table`. Wrappers around the `google-cloud-bigquery` client. `bq_query` is read-only, dry-run first and byte-capped (see [Safety and cost controls](#safety-and-cost-controls)); `bq_preview_table` reads rows directly with `list_rows`, which is free and never scans the table the way `SELECT *` would.
-
-- **`providers/gcp/cloudbuild_tools.py`**: `cloudbuild_list_builds`, `cloudbuild_get_logs`, `cloudbuild_describe_build`. There is no official Cloud Build Python client used here; it calls the REST API directly with a bearer token from `auth.py`, and fetches build logs straight from the build's GCS logs bucket (the last ~200 KB of a large log). Cloud Build keeps *global* builds (`projects/{p}/builds`, which is where default triggers write and what `gcloud builds list` shows) separately from builds in each *region* (`projects/{p}/locations/{r}/builds`), and each endpoint returns only its own. The tools therefore query both, merge, de-duplicate and sort by time, and say in the output which collections were searched. A `region` argument selects a different region (or `global` for global only).
-
-- **`providers/gcp/cloudrun_tools.py`**: `cloudrun_list_services`, `cloudrun_describe_service`, `cloudrun_list_revisions`, `cloudrun_get_logs`, `cloudrun_get_error_logs`. Uses `google-cloud-run` for service/revision metadata and `google-cloud-logging` for log retrieval, filtered by `severity>=ERROR` for the error-only variant. Cloud Run is regional, so the list/describe/revision tools take an optional `region` argument (default: the environment's configured region). The log tools match both Cloud Run services and Cloud Run jobs.
-
-- **`providers/aws/auth.py`**: resolves a `boto3.Session` for an `AWSEnvironment`, either via a named profile (or the default credential chain) or explicit static keys, plus `verify_credentials()` (a thin `sts:GetCallerIdentity` wrapper used by both the wizard and the `aws_whoami` tool).
-
-- **`providers/aws/logs_helpers.py`**: one shared `fetch_log_events()` function used by the ECS, Lambda and CodeBuild tools. CloudWatch's `filter_log_events` has no descending order, `limit` only caps a single page, and a page can be empty while a `nextToken` still points at more matches. So it searches a bounded time window (`since_minutes`, default 60, up to 30 days; optional `until_minutes`), follows `nextToken` to the end of the window, and returns the *last* N events, i.e. the most recent. It stops after 100 pages and says so if it had to. The error filter is a CloudWatch Logs filter pattern (`?ERROR ?Error ?CRITICAL ?FATAL ?Exception ?Traceback`), since CloudWatch has no built-in structured severity field the way GCP's logging API does.
-
-- **`providers/aws/athena_tools.py`**: `athena_list_databases`, `athena_list_tables`, `athena_describe_table`, `athena_query`, `athena_preview_table`. This is the closest AWS equivalent to BigQuery: a serverless SQL engine over the Glue Data Catalog. Unlike BigQuery, a query is asynchronous (start, then poll for completion, then fetch results), so `athena_query` polls (with a short backoff) for up to 60 seconds, then cancels the query so it doesn't keep running and billing. `athena_get_query_results(query_id)` fetches the rows of an earlier query by ID. An optional per-environment workgroup (`AWS_ENV_<NAME>_ATHENA_WORKGROUP`) is passed to every query.
-
-- **`providers/aws/codebuild_tools.py`**: `codebuild_list_projects`, `codebuild_list_builds`, `codebuild_get_logs`, `codebuild_describe_build`. The CodeBuild equivalent of the Cloud Build tools.
-
-- **`providers/aws/ecs_tools.py`**: `ecs_list_clusters`, `ecs_list_services`, `ecs_describe_service`, `ecs_list_tasks`, `ecs_get_logs`, `ecs_get_error_logs`. Covers the container half of what Cloud Run does in one service on GCP; the log tools resolve the right CloudWatch log group automatically from the service's task definition.
-
-- **`providers/aws/lambda_tools.py`**: `lambda_list_functions`, `lambda_describe_function`, `lambda_list_versions`, `lambda_get_logs`, `lambda_get_error_logs`. Covers the serverless-function half of Cloud Run's niche. A function's log group is always `/aws/lambda/<function_name>`, so no extra lookup is needed before fetching logs.
-
-- **`providers/aws/s3_tools.py`**: `s3_list_buckets`, `s3_list_objects`. Bonus coverage beyond the GCP tool set's shape.
-
-- **`providers/aws/identity_tools.py`**: `aws_whoami`. Bonus coverage: confirms which AWS account and identity a named environment actually resolves to, useful once you have several environments configured.
+![Repository structure: server.py, config.py, setup_wizard.py and live_check.py at the top; providers/ with the shared layer and the gcp/ and aws/ tool modules; then tests/, docs/, CI and project files](docs/images/repo-structure.svg)
 
 ## Configuring environments
 
@@ -186,27 +134,31 @@ Verifying...
 Added GCP environment 'prod'.
 ```
 
-Re-run the wizard any time to add another environment, remove one, or change which one is the default. It always reloads whatever `.env` already exists first, so nothing you have already configured is lost.
+Re-run the wizard any time to add another environment, remove one, or change which one is the default. It always reloads whatever `.env` already exists first, so nothing you have already configured is lost, and lines you added to `.env` by hand are kept. It checks each new environment's credentials as you add it (a live BigQuery or AWS STS call), and refuses names that would clash in `.env` (`client-a` and `client_a`).
 
-## GCP auth modes
+Every tool function takes an optional `env=` argument naming which configured environment to act against (for example `env="prod"`). If you omit it, the tool falls back to whichever environment the wizard set as the default for that provider. Call the always-available `list_environments` tool to see what is currently configured and which environment is the default for each provider.
 
-Chosen per environment, in the wizard:
+## Auth modes
+
+Chosen per environment, in the wizard.
+
+**GCP**
 
 - **Application Default Credentials** (**ADC**): run `gcloud auth application-default login` once beforehand, or rely on the default service account if this is running inside GCP itself.
 - **Service account JSON key file**: point the wizard at a downloaded key file. Useful if you do not have `gcloud` installed at all. The path is stored in `.env` as `GCP_ENV_<NAME>_CREDENTIALS_PATH`.
 
-## AWS auth modes
-
-Also chosen per environment, in the wizard:
+**AWS**
 
 - **Named profile** (recommended): set one up first with `aws configure` or `aws configure sso`. No secrets are ever written to `.env`, only the profile name.
 - **Access key and secret**: pasted directly into `.env` for an environment with no AWS CLI configured at all. `.env` is git-ignored and the wizard sets its file permissions to `600`, but a profile is still the safer choice when you have one available.
 
 ## Tool catalog with examples
 
-Every tool below also accepts an optional `env` argument; it is omitted from the example calls where the default environment is being used.
+The examples leave out `env`, so they act on the default environment.
 
-### BigQuery (GCP)
+### Google BigQuery
+
+Tools: `bq_list_datasets`, `bq_list_tables`, `bq_describe_table`, `bq_query`, `bq_preview_table`. `bq_preview_table` reads rows directly, which is free and never scans the table the way `SELECT *` would.
 
 ```
 bq_list_datasets()
@@ -225,7 +177,9 @@ bq_query(sql="DROP TABLE part_catalog.part_level")
 → (error) Only read-only queries are allowed ...
 ```
 
-### Cloud Build (GCP)
+### Google Cloud Build
+
+Tools: `cloudbuild_list_builds`, `cloudbuild_describe_build`, `cloudbuild_get_logs`. Cloud Build keeps *global* builds (where default triggers write) separately from builds in each *region*, and each only returns its own, so these tools search both and say which they searched. `region` picks another region, or `global` for global only. Logs are read from the build's Cloud Storage logs bucket.
 
 ```
 cloudbuild_list_builds(branch="main", limit=5)
@@ -236,7 +190,9 @@ cloudbuild_list_builds(branch="main", limit=5)
   ]
 ```
 
-### Cloud Run (GCP)
+### Google Cloud Run
+
+Tools: `cloudrun_list_services`, `cloudrun_describe_service`, `cloudrun_list_revisions`, `cloudrun_get_logs`, `cloudrun_get_error_logs`. Cloud Run is regional, so the list, describe and revision tools take an optional `region` (default: the environment's region). The log tools cover Cloud Run services and jobs; the error variant keeps `severity>=ERROR`.
 
 ```
 cloudrun_get_error_logs(service_name="my-service", limit=20, since_minutes=180)
@@ -246,7 +202,9 @@ cloudrun_get_error_logs(service_name="my-service", limit=20, since_minutes=180)
   ]
 ```
 
-### Athena (AWS)
+### Amazon Athena
+
+Tools: `athena_list_databases`, `athena_list_tables`, `athena_describe_table`, `athena_query`, `athena_get_query_results`, `athena_preview_table`. Athena queries tables in the AWS Glue Data Catalog and runs asynchronously; `athena_get_query_results` fetches an earlier query's rows by its ID.
 
 ```
 athena_query(sql="SELECT id, amount FROM salesdb.orders LIMIT 2")
@@ -256,7 +214,9 @@ athena_query(sql="SELECT id, amount FROM salesdb.orders LIMIT 2")
   ]
 ```
 
-### CodeBuild (AWS)
+### AWS CodeBuild
+
+Tools: `codebuild_list_projects`, `codebuild_list_builds`, `codebuild_describe_build`, `codebuild_get_logs`.
 
 ```
 codebuild_describe_build(build_id="my-project:abcd-1234")
@@ -268,7 +228,9 @@ codebuild_describe_build(build_id="my-project:abcd-1234")
   }
 ```
 
-### ECS / Fargate (AWS)
+### Amazon Elastic Container Service (Amazon ECS)
+
+Tools: `ecs_list_clusters`, `ecs_list_services`, `ecs_describe_service`, `ecs_list_tasks`, `ecs_get_logs`, `ecs_get_error_logs`. The log tools find the service's CloudWatch log group from its task definition. On AWS, the `*_get_error_logs` tools use the CloudWatch filter pattern `?ERROR ?Error ?CRITICAL ?FATAL ?Exception ?Traceback`, because CloudWatch has no severity field.
 
 ```
 ecs_get_error_logs(cluster="my-cluster", service_name="my-service", since_minutes=240, until_minutes=60)
@@ -278,7 +240,9 @@ ecs_get_error_logs(cluster="my-cluster", service_name="my-service", since_minute
   ]
 ```
 
-### Lambda (AWS)
+### AWS Lambda
+
+Tools: `lambda_list_functions`, `lambda_describe_function`, `lambda_list_versions`, `lambda_get_logs`, `lambda_get_error_logs`. A function's logs are always in `/aws/lambda/<function_name>`.
 
 ```
 lambda_describe_function(function_name="my-function")
@@ -289,7 +253,9 @@ lambda_describe_function(function_name="my-function")
   }
 ```
 
-### S3 (AWS)
+### Amazon Simple Storage Service (Amazon S3)
+
+Tools: `s3_list_buckets`, `s3_list_objects`.
 
 ```
 s3_list_objects(bucket="my-bucket", prefix="logs/2026/09/", limit=5)
@@ -298,7 +264,9 @@ s3_list_objects(bucket="my-bucket", prefix="logs/2026/09/", limit=5)
   ]
 ```
 
-### Identity (AWS)
+### AWS Security Token Service (AWS STS)
+
+Tools: `aws_whoami`, which shows the account and identity an environment resolves to.
 
 ```
 aws_whoami()
@@ -309,6 +277,8 @@ aws_whoami()
 ```
 
 ### Always available
+
+Tools: `list_environments`.
 
 ```
 list_environments()
@@ -321,29 +291,30 @@ list_environments()
 
 ## Safety and cost controls
 
-The server is meant to be pointed at real (including production) accounts, and the text it returns (log lines, table cells) is untrusted: a prompt injection inside a log line could try to get the model to run something destructive. So read-only is enforced in the server, not just assumed:
+`bq_query` and `athena_query` pass every statement through these checks:
 
-- **Query tools only run one read-only statement.** `bq_query` and `athena_query` reject anything that isn't a single `SELECT`/`WITH`/`SHOW`/`DESCRIBE`/`EXPLAIN`/`VALUES` statement, and reject write/DDL/export keywords anywhere in it (`INSERT`, `MERGE`, `DROP`, `CREATE` (including CTAS), `UNLOAD`, `EXPORT DATA`, ...), after blanking out comments and quoted text using each dialect's own quoting rules. `bq_query` additionally dry-runs the statement, and BigQuery itself must classify it as `SELECT`.
-- **BigQuery cost cap.** The dry run reports how many bytes the query would scan; over the limit it is refused before running, and it also runs with `maximum_bytes_billed`. The limit is `GCP_ENV_<NAME>_MAX_BYTES_BILLED` (default 10 GB, set in the wizard). Queries time out after 60 s and are cancelled.
-- **Athena cost cap.** Athena's scan limit belongs to the *workgroup*, not the query. Create a workgroup with a per-query data-scanned cutoff and enforced output location, and set `AWS_ENV_<NAME>_ATHENA_WORKGROUP` to it. Athena always writes result files to its output location, so `athena_query` is read-only with respect to your data but does create result objects there.
-- **Every tool is annotated** `readOnlyHint=true`, `destructiveHint=false`, so clients can show that and skip per-call confirmation.
-- **Failures are errors.** A failing tool returns an MCP `isError=true` result, not a success whose text starts with "Error".
-- **Bounded output.** Lists are paginated up to 200 items and say when more exist; query results say when rows were cut off; individual cells are clipped at 2,000 characters; Cloud Build logs return the last ~200 KB.
+![Query checks: one statement only, then read-only keywords; BigQuery queries are also dry-run (must be a SELECT) and checked against the byte cap before running with a byte cap and a 60 s timeout; Athena queries run in your workgroup with its scan cutoff and a 60 s timeout. A failed check is rejected before any cloud call with isError = true](docs/images/query-checks.svg)
 
-The SQL check is a lexical, best-effort guard. It is defence in depth and **not a substitute for read-only credentials**, which is the next section. Known trade-off: a column or table that is literally named like a blocked keyword (`call`, `load`, `set`, ...) must be quoted (`` `set` `` / `"set"`) to pass. Pass-through functions that run a SQL *string* on another database (BigQuery's `EXTERNAL_QUERY`) are refused outright, because the guard cannot read the inner SQL.
+- **What counts as read-only.** One statement starting with `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXPLAIN` or `VALUES`, with no write, DDL or export keyword anywhere in it (`INSERT`, `MERGE`, `DROP`, `CREATE` including CTAS, `UNLOAD`, `EXPORT DATA`, ...). Comments and quoted text are blanked out first, using each dialect's own quoting rules.
+- **BigQuery cost cap setting.** `GCP_ENV_<NAME>_MAX_BYTES_BILLED`, set in the wizard. Queries also run with `maximum_bytes_billed`, so the cap holds even if the estimate was low.
+- **Athena cost cap setting.** Athena's scan limit belongs to the *workgroup*, not the query. Create a workgroup with a per-query data-scanned cutoff and enforced output location, and set `AWS_ENV_<NAME>_ATHENA_WORKGROUP` to it. Athena always writes result files to its output location, so `athena_query` is read-only with respect to your data but does create result objects there.
+- **Tool annotations.** Every tool is marked `readOnlyHint=true` and `destructiveHint=false`, so clients can show that and skip per-call confirmation.
+- **Output limits.** Lists stop at 200 items, cells at 2,000 characters, Cloud Build logs at the last ~200 KB, and log searches after 100 pages (each says so when it stops).
+
+The SQL check works on the text of the query, which has two known trade-offs: a column or table named like a blocked keyword (`call`, `load`, `set`, ...) must be quoted (`` `set` `` / `"set"`) to pass, and pass-through functions that run a SQL *string* on another database (BigQuery's `EXTERNAL_QUERY`) are refused outright, because the check cannot read the inner SQL.
 
 ## Least-privilege permissions
 
-Give the credentials this server uses only what the tools need. Then even a bypass of the SQL guard, or a model talked into something odd, cannot change anything.
+Give the credentials this server uses only what the tools need.
 
 **GCP** (grant to the user or service account behind ADC / the key file):
 
 | Tools | Role |
 | --- | --- |
-| BigQuery | `roles/bigquery.dataViewer` on the datasets to expose, plus `roles/bigquery.jobUser` on the project (needed to run queries; it does not allow writing data) |
-| Cloud Run | `roles/run.viewer` |
-| Logs | `roles/logging.viewer` |
-| Cloud Build | `roles/cloudbuild.builds.viewer`, plus `roles/storage.objectViewer` on the Cloud Build logs bucket (for `cloudbuild_get_logs`) |
+| Google BigQuery | `roles/bigquery.dataViewer` on the datasets to expose, plus `roles/bigquery.jobUser` on the project (needed to run queries; it does not allow writing data) |
+| Google Cloud Run | `roles/run.viewer` |
+| Google Cloud Logging | `roles/logging.viewer` |
+| Google Cloud Build | `roles/cloudbuild.builds.viewer`, plus `roles/storage.objectViewer` on the Cloud Build logs bucket (for `cloudbuild_get_logs`) |
 
 **AWS** (attach to the profile's role/user). The tools only call these actions:
 
@@ -376,7 +347,7 @@ Scope `Resource` down where you can. Athena also needs S3 access that this polic
 
 ## Extending with a new service
 
-Every tool module follows the same shape: a `register(mcp)` function that defines its tool functions as closures decorated with `@cloud_tool(mcp)` (from `providers/tools.py`; this registers the tool as read-only, runs it in a worker thread and reports failures as `isError`), each resolving its environment through `CONFIG.resolve_gcp(env)` or `CONFIG.resolve_aws(env)`. To add a new service:
+Every tool module follows the same shape: a `register(mcp)` function that defines its tool functions as closures decorated with `@cloud_tool(mcp)` (from `providers/tools.py`), each resolving its environment through `CONFIG.resolve_gcp(env)` or `CONFIG.resolve_aws(env)`. To add a new service:
 
 1. Create `providers/gcp/<service>_tools.py` or `providers/aws/<service>_tools.py` following that shape.
 2. Add it to the relevant import list and registration loop in `server.py`.
@@ -409,25 +380,22 @@ python3 live_check.py --env prod     # check only one environment by name
 python3 live_check.py --provider aws # check only one provider
 ```
 
-It reads the same `.env` as the server (next to `server.py`, or `MULTICLOUD_MCP_ENV_FILE`).
-
-This was run against a real GCP project and a real AWS account during development: BigQuery, S3, Lambda, ECS, CodeBuild, and Athena all round-tripped successfully end to end (each reporting empty results, since those particular resources had nothing in them yet), and Cloud Run / Cloud Build correctly surfaced real "API not enabled" errors as clean messages instead of a raw traceback, confirming the error-handling path works against real failures too, not just mocked ones. Note that those runs predate the fixes described in [Safety and cost controls](#safety-and-cost-controls), and that Cloud Run / Cloud Build had never been exercised against real data.
+It reads the same `.env` as the server.
 
 ## Troubleshooting
 
 - **"No cloud providers configured"** on startup: run `python3 setup_wizard.py`.
 - **"Invalid configuration: ..."** on startup: the message names the exact `.env` key to fix.
-- **Server finds no config when launched from an MCP client** (Codex, Cursor, ...): it reads the `.env` next to `server.py`; run `python3 setup_wizard.py` from the repo (it prints the path it writes), or set `MULTICLOUD_MCP_ENV_FILE`.
-- **"Query would process N bytes, over this environment's limit"**: filter on a partition/clustering column, select fewer columns, or raise `GCP_ENV_<NAME>_MAX_BYTES_BILLED`.
-- **"Query rejected: contains write/DDL keyword(s) ..."**: the server is read-only by design; if a column is literally named like a keyword, quote it.
+- **Server finds no config when launched from an MCP client**: see *Where the configuration is read from* in [Quickstart](#quickstart).
+- **"Query would process N bytes, over this environment's limit"**: filter on a partition/clustering column, select fewer columns, or raise the BigQuery cost cap setting (see [Safety and cost controls](#safety-and-cost-controls)).
+- **"Query rejected: contains write/DDL keyword(s) ..."**: see the trade-offs under [Safety and cost controls](#safety-and-cost-controls).
 - **Log tools return nothing**: they search the last 60 minutes by default; pass `since_minutes` (up to 43200) to look further back.
 - **"Unknown GCP/AWS environment '...'"**: the error message lists what is actually configured; use one of those names, or add a new one with the wizard.
-- GCP ADC issues: `gcloud auth application-default login`.
 - AWS profile issues: `aws sts get-caller-identity --profile <name>` to test outside the wizard.
 
 ## Security
 
-This server is read-only by design, but the real protection is the credentials you give it: run it with a read-only role (see [Least-privilege permissions](#least-privilege-permissions)). To report a vulnerability, see [SECURITY.md](SECURITY.md).
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## License
 
