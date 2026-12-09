@@ -14,7 +14,7 @@ Companies run their software on a cloud provider such as **Google Cloud Platform
 
 **AI coding assistants** could do this legwork, but only if they can reach those systems **safely**. An assistant that can run any database command, act with an administrator's permissions or pull back unlimited data is a risk. The risk is higher because the logs and data it reads can contain instructions planted by someone else.
 
-**AI assistants** such as **Claude Code**, **Codex**, **GitHub Copilot**, etc. can use outside tools through the **Model Context Protocol** (**MCP**), an open standard. A program that offers tools this way is called an **MCP server**, and the assistant that uses them is an **MCP client**.
+**AI assistants** such as **Claude Code**, **Codex**, **GitHub Copilot**, etc. can use outside tools through the **Model Context Protocol** (**MCP**), an open standard. A program that offers tools this way is called an **MCP server**, and the assistant that uses them is an **MCP client**. GCP and AWS already have their own APIs, but without MCP each assistant would need custom code for each one. With MCP the tools are written once and work with any MCP client.
 
 This project is an MCP server that runs on your own machine. Once your assistant is connected to it, the assistant can query data, check builds and read logs in GCP or AWS through one set of read-only tools, in every project or account you set up with a short wizard.
 
