@@ -10,11 +10,11 @@
 
 ## Executive summary
 
-Most companies run their software on a cloud provider, and many use two: **Google Cloud Platform** (**GCP**) and **Amazon Web Services** (**AWS**). When something goes wrong, an engineer has to check several places in each: the data warehouse to see whether the numbers are right, the build system to see what was deployed, and the running service and its logs to find the error. Each of these has its own web console, so tracking down one problem means a lot of clicking and copying.
+Companies run their software on a cloud provider such as **Google Cloud Platform** (**GCP**) or **Amazon Web Services** (**AWS**). When something goes wrong, an engineer has to check several places: the data warehouse to see whether the numbers are right, the build system to see what was deployed, and the running service and its logs to find the error. Each of these has its own web console, so tracking down one problem means a lot of clicking and copying.
 
 **AI coding assistants** could do this legwork, but only if they can reach those systems **safely**. An assistant that can run any database command, act with an administrator's permissions or pull back unlimited data is a risk. The risk is higher because the logs and data it reads can contain instructions planted by someone else.
 
-This project is a small server that runs on your own machine and connects an **AI assistant** to your cloud accounts. It speaks the **Model Context Protocol** (**MCP**), the open standard that AI assistants such as **Claude Code**, **Codex**, **GitHub Copilot**, etc. use to call outside tools; an assistant that does this is called an **MCP client**. Once connected, the assistant can query data, check builds and read logs in GCP and AWS through one set of read-only tools, in every project or account you set up with a short wizard.
+This project is a server that runs on your own machine and connects an **AI assistant** to your cloud accounts. It speaks the **Model Context Protocol** (**MCP**), the open standard that AI assistants such as **Claude Code**, **Codex**, **GitHub Copilot**, etc. use to call outside tools; an assistant that does this is called an **MCP client**. Once connected, the assistant can query data, check builds and read logs in GCP or AWS through one set of read-only tools, in every project or account you set up with a short wizard.
 
 **Results**
 
