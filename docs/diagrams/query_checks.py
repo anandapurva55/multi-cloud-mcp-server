@@ -23,7 +23,7 @@ def build():
     b.append(fail_tag(222, 124))
     b.append(card(440, 32, 230, 72, "Read-only keywords", ["no write, DDL or export"], num=2))
     b.append(fail_tag(452, 124))
-    b.append(card(724, 28, 256, 80, "Rejected", ["before any cloud call", "isError = true"], colour=RED,
+    b.append(card(724, 28, 256, 80, "Rejected", ["before the query runs", "isError = true"], colour=RED,
                   fill=TINT[RED]))
     b.append(line("M170 68 H206"))
     b.append(line("M400 68 H436"))
