@@ -21,7 +21,7 @@ This project is an MCP server that runs on your own machine. Once your assistant
 **Results**
 
 - **Coverage:** **38 tools** across **10 services**, 4 on GCP and 6 on AWS (listed in [Tech stack](#tech-stack)).
-- **Read-only:** commands that would write data, change tables or export data are refused before they run. The check that enforces this passes **136 adversarial tests**, cases written to sneak a write past it, including tricks that behave differently in the two clouds' SQL engines, Google BigQuery and Amazon Athena.
+- **Read-only:** commands that would write data, change tables or export data are refused before they run. The check that enforces this passes **136 tests**: writes it must block, normal reads it must allow, and tricks that behave differently in the two clouds' SQL engines, Google BigQuery and Amazon Athena.
 - **Cost control:** BigQuery charges by the amount of data a query reads. A query that would read more than a per-environment limit (**10 GB** by default) is refused before it runs, using BigQuery's own free estimate.
 - **Correct on real data:** on a real log group in Amazon CloudWatch Logs holding **586 events**, the first version answered "No logs found". The fixed version returns the newest events.
 - **Verified live:** run as a real MCP server against a real GCP project and AWS account. Real queries ran, write attempts were rejected, and failures reached the assistant as proper errors.
@@ -295,7 +295,7 @@ list_environments()
 
 `bq_query` and `athena_query` pass every statement through these checks:
 
-![Query checks: one statement only, then read-only keywords; BigQuery queries are also dry-run (must be a SELECT) and checked against the byte cap before running with a byte cap and a 60 s timeout; Athena queries run in your workgroup with its scan cutoff and a 60 s timeout. A failed check is rejected before any cloud call with isError = true](docs/images/query-checks.svg)
+![Query checks: one statement only, then read-only keywords; BigQuery queries are also dry-run (must be a SELECT) and checked against the byte cap before running with a byte cap and a 60 s timeout; Athena queries run in your workgroup with its scan cutoff and a 60 s timeout. A failed check is rejected before the query runs with isError = true](docs/images/query-checks.svg)
 
 - **What counts as read-only.** One statement starting with `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXPLAIN` or `VALUES`, with no write, DDL or export keyword anywhere in it (`INSERT`, `MERGE`, `DROP`, `CREATE` including CTAS, `UNLOAD`, `EXPORT DATA`, ...). Comments and quoted text are blanked out first, using each dialect's own quoting rules.
 - **BigQuery cost cap setting.** `GCP_ENV_<NAME>_MAX_BYTES_BILLED`, set in the wizard. Queries also run with `maximum_bytes_billed`, so the cap holds even if the estimate was low.
