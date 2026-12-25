@@ -27,6 +27,16 @@ from config import AppConfig, AWSEnvironment, GCPEnvironment
 
 
 @pytest.fixture(autouse=True)
+def _fresh_client_cache():
+    """Clients are cached across tool calls; start each test with none, so a (mocked) client
+    created in one test is never reused in another."""
+    from providers import clientcache
+    clientcache.clear()
+    yield
+    clientcache.clear()
+
+
+@pytest.fixture(autouse=True)
 def _never_touch_real_env_file(monkeypatch, tmp_path_factory):
     """config.default_env_path() is anchored to the repo, so without this a test that
     forgot to pass an explicit path could read or overwrite the developer's real .env."""

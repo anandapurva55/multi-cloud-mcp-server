@@ -6,7 +6,8 @@ from google.cloud import logging as gcp_logging
 from google.cloud import run_v2
 
 from config import CONFIG
-from providers.gcp.auth import get_credentials
+from providers.clientcache import cached
+from providers.gcp.auth import env_key, get_credentials
 from providers.gcp.filters import quote, rfc3339
 from providers.output import list_note
 from providers.timewindow import DEFAULT_SINCE_MINUTES, validate_window
@@ -39,7 +40,8 @@ def _fetch_logs(gcp_env, service_name: str, limit: int, errors_only: bool,
                 since_minutes: int, until_minutes: int) -> str:
     validate_window(since_minutes, until_minutes)
     limit = max(1, min(limit, 200))
-    log_client = gcp_logging.Client(project=gcp_env.project_id, credentials=get_credentials(gcp_env))
+    log_client = cached(("logging",) + env_key(gcp_env),
+                        lambda: gcp_logging.Client(project=gcp_env.project_id, credentials=get_credentials(gcp_env)))
     entries = list(log_client.list_entries(
         filter_=_log_filter(service_name, errors_only, since_minutes, until_minutes),
         order_by=gcp_logging.DESCENDING,
@@ -71,7 +73,7 @@ def register(mcp):
         """
         gcp_env = CONFIG.resolve_gcp(env)
         region = _region(gcp_env, region)
-        client = run_v2.ServicesClient(credentials=get_credentials(gcp_env))
+        client = cached(("run-services",) + env_key(gcp_env), lambda: run_v2.ServicesClient(credentials=get_credentials(gcp_env)))
         parent = f"projects/{gcp_env.project_id}/locations/{region}"
         services = list(itertools.islice(client.list_services(parent=parent), MAX_LIST_ITEMS + 1))
         truncated = len(services) > MAX_LIST_ITEMS
@@ -99,7 +101,7 @@ def register(mcp):
             env:          a configured GCP environment name (default: the configured default)
         """
         gcp_env = CONFIG.resolve_gcp(env)
-        client = run_v2.ServicesClient(credentials=get_credentials(gcp_env))
+        client = cached(("run-services",) + env_key(gcp_env), lambda: run_v2.ServicesClient(credentials=get_credentials(gcp_env)))
         name = f"projects/{gcp_env.project_id}/locations/{_region(gcp_env, region)}/services/{service_name}"
         s = client.get_service(name=name)
         containers = s.template.containers
@@ -134,7 +136,7 @@ def register(mcp):
         """
         limit = max(1, min(limit, 50))
         gcp_env = CONFIG.resolve_gcp(env)
-        client = run_v2.RevisionsClient(credentials=get_credentials(gcp_env))
+        client = cached(("run-revisions",) + env_key(gcp_env), lambda: run_v2.RevisionsClient(credentials=get_credentials(gcp_env)))
         parent = f"projects/{gcp_env.project_id}/locations/{_region(gcp_env, region)}/services/{service_name}"
         revisions = list(itertools.islice(client.list_revisions(parent=parent), limit + 1))
         truncated = len(revisions) > limit

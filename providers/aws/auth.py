@@ -3,6 +3,7 @@ explicit access keys, depending on the environment's auth_mode."""
 import boto3
 
 from config import AWSEnvironment
+from providers.clientcache import cached
 
 
 def get_session(aws_env: AWSEnvironment) -> boto3.Session:
@@ -23,7 +24,11 @@ def get_session(aws_env: AWSEnvironment) -> boto3.Session:
 
 
 def get_client(aws_env: AWSEnvironment, service_name: str):
-    return get_session(aws_env).client(service_name, region_name=aws_env.region)
+    """A client per environment and service, reused across calls (see providers/clientcache.py).
+    The key includes the credentials, so a changed configuration gets a new client."""
+    key = ("aws", aws_env.name, aws_env.auth_mode, aws_env.profile, aws_env.access_key_id,
+           aws_env.secret_access_key, aws_env.session_token, aws_env.region, service_name)
+    return cached(key, lambda: get_session(aws_env).client(service_name, region_name=aws_env.region))
 
 
 def verify_credentials(aws_env: AWSEnvironment) -> dict:
