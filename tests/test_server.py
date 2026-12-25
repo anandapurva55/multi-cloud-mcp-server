@@ -222,3 +222,15 @@ def test_default_env_file_is_next_to_the_code_even_when_cwd_has_a_different_env(
         )
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == os.path.join(REPO, ".env")
+
+
+def test_benchmark_only_times_tools_the_server_really_has():
+    """benchmark.py lists tool names by hand; this keeps that list from drifting."""
+    code = (
+        "import server, benchmark\n"
+        "missing = [t for t, _ in benchmark.CALLS if t not in server.mcp._tool_manager._tools]\n"
+        "print('MISSING:' + ','.join(missing))\n"
+    )
+    result = _run(code, env_file_contents=_BOTH)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "MISSING:"

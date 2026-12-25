@@ -22,15 +22,17 @@ This project is an MCP server that runs on your own machine. Once your assistant
 
 - **Coverage:** **38 tools** across **10 services**, 4 on GCP and 6 on AWS (listed in [Tech stack](#tech-stack)).
 - **Read-only:** commands that would write data, change tables or export data are refused before they run. The check that enforces this passes **136 tests**: writes it must block, normal reads it must allow, and tricks that behave differently in the two clouds' SQL engines, Google BigQuery and Amazon Athena.
-- **Cost control:** BigQuery charges by the amount of data a query reads. A query that would read more than a per-environment limit (**10 GB** by default) is refused before it runs, using BigQuery's own free estimate.
+- **Cost control:** BigQuery charges by the amount of data a query reads. A query that would read more than a per-environment limit (**10 GB** by default) is refused before it runs, using BigQuery's own free estimate. Tested live: a query that would have read **2.68 TB** was refused at no cost.
 - **Correct on real data:** on a real log group in Amazon CloudWatch Logs holding **586 events**, the first version answered "No logs found". The fixed version returns the newest events.
-- **Verified live:** run as a real MCP server against a real GCP project and AWS account. Real queries ran, write attempts were rejected, and failures reached the assistant as proper errors.
-- **Tests:** **457 automated tests**, run on every push.
+- **Verified live:** run as a real MCP server against a real GCP project and AWS account, with AWS calls made by a read-only IAM user. A real query ran on a public BigQuery dataset, write attempts were rejected, and failures reached the assistant as proper errors.
+- **Latency:** AWS tool calls take **256 to 301 ms** at the median and a BigQuery listing **357 ms**, measured live over 20 calls each with `benchmark.py`. That is about **3x faster** than before connections were reused, when AWS calls took about **0.9 s**.
+- **Tests:** **467 automated tests**, run on every push.
 
 Key design decisions:
 
 - **Read-only is enforced twice, by the server and by the cloud permissions you give it.** The server's checks are a second line of defence; read-only credentials (see [Least-privilege permissions](#least-privilege-permissions)) are the real boundary.
 - **BigQuery has the final say on what a query does,** because a check on the query's text can be fooled. Every query is first dry-run (checked by BigQuery without running it), and BigQuery must classify it as a read (`SELECT`).
+- **Connections and login tokens are reused between calls,** because opening a new connection and fetching a new Google token added about 0.6 s to every call.
 - **Failures are reported as errors, not as text,** so the assistant can tell an expired login from real data.
 - **Logs are searched in a time window and read to the end,** because CloudWatch returns the oldest events first and can return empty pages.
 - **Partial results always say so,** so the assistant never mistakes part of a list for the whole of it.
@@ -383,6 +385,12 @@ python3 live_check.py --provider aws # check only one provider
 ```
 
 It reads the same `.env` as the server.
+
+`benchmark.py` measures latency the same way: it starts the server as an MCP client would and times 20 read-only calls per tool (`-n` to change), printing the median and 95th percentile.
+
+```bash
+python3 benchmark.py
+```
 
 ## Troubleshooting
 

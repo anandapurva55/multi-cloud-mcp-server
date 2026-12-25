@@ -11,7 +11,8 @@ from concurrent.futures import TimeoutError as FutureTimeoutError
 from google.cloud import bigquery
 
 from config import CONFIG
-from providers.gcp.auth import get_credentials
+from providers.clientcache import cached
+from providers.gcp.auth import env_key, get_credentials
 from providers.output import list_note, rows_json
 from providers.sql_guard import assert_read_only_sql
 from providers.tools import cloud_tool
@@ -30,7 +31,8 @@ def _identifier(kind: str, value: str) -> str:
 
 def _client(env: str = None) -> bigquery.Client:
     gcp_env = CONFIG.resolve_gcp(env)
-    return bigquery.Client(project=gcp_env.project_id, credentials=get_credentials(gcp_env))
+    return cached(("bigquery",) + env_key(gcp_env),
+                  lambda: bigquery.Client(project=gcp_env.project_id, credentials=get_credentials(gcp_env)))
 
 
 def _first(iterator, limit: int):

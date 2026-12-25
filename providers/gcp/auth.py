@@ -5,11 +5,26 @@ import google.auth.transport.requests
 from google.oauth2 import service_account
 
 from config import GCPEnvironment
+from providers.clientcache import cached
 
 SCOPES = ["https://www.googleapis.com/auth/cloud-platform"]
 
 
+def env_key(gcp_env: GCPEnvironment) -> tuple:
+    """Identifies an environment's credentials, for caching credentials and clients."""
+    return (gcp_env.name, gcp_env.project_id, gcp_env.auth_mode, gcp_env.credentials_path)
+
+
 def get_credentials(gcp_env: GCPEnvironment):
+    """Credentials loaded once per environment and refreshed only when the token is no longer
+    valid (google-auth treats it as invalid shortly before it expires)."""
+    credentials = cached(("gcp-credentials",) + env_key(gcp_env), lambda: _load_credentials(gcp_env))
+    if not credentials.valid:
+        credentials.refresh(google.auth.transport.requests.Request())
+    return credentials
+
+
+def _load_credentials(gcp_env: GCPEnvironment):
     if gcp_env.auth_mode == "key_file":
         if not gcp_env.credentials_path:
             raise ValueError(
@@ -21,13 +36,8 @@ def get_credentials(gcp_env: GCPEnvironment):
         )
     else:
         credentials, _ = google.auth.default(scopes=SCOPES)
-
-    if not credentials.valid:
-        credentials.refresh(google.auth.transport.requests.Request())
     return credentials
 
 
 def get_access_token(gcp_env: GCPEnvironment) -> str:
-    credentials = get_credentials(gcp_env)
-    credentials.refresh(google.auth.transport.requests.Request())
-    return credentials.token
+    return get_credentials(gcp_env).token
